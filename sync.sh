@@ -5,7 +5,11 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_DIR="$HOME/.claude"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-MACHINE_ONLY_ENV='["CLAUDE_CODE_GIT_BASH_PATH","MCP_TIMEOUT"]'
+MACHINE_ONLY_ENV='["CLAUDE_CODE_GIT_BASH_PATH","MCP_TIMEOUT","ANTHROPIC_BASE_URL","_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL","ANTHROPIC_CUSTOM_MODEL_OPTION","ANTHROPIC_CUSTOM_MODEL_OPTION_NAME","ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION","ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"]'
+MACHINE_ONLY_KEYS='["hooks"]'
+IDENTITY_FILE="$CLAUDE_DIR/identity.env"
+IDENTITY_KEYS="PERSONAL_EMAIL WORK_EMAIL"
+EMAIL_PATTERN='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 SECRET_ENV_PATTERN='KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL'
 PRUNE=0
 
@@ -31,15 +35,45 @@ Usage: ./sync.sh <command>
   --prune  with publish or export: also delete repo rules and skills that are missing on
            this machine. Without it, repo-only items are kept.
 
-Shared on every platform: settings.json, statusline-command.sh, rules/*.md, skills/<name>/.
-Machine-only settings (env.CLAUDE_CODE_GIT_BASH_PATH) stay on the machine.
+Shared on every platform: settings.json, statusline-command.sh, global/CLAUDE.md, rules/*.md,
+skills/<name>/ and agent-skills.txt (symlinked skills from ~/.agents/skills).
+Machine-only: hooks, the caveman proxy env keys and the keys in MACHINE_ONLY_ENV.
+Emails from ~/.claude/identity.env become {{PERSONAL_EMAIL}}-style placeholders in the repo.
 EOF
 }
 
 shared_settings() {
-  jq --argjson machine "$MACHINE_ONLY_ENV" '
+  jq --argjson machine "$MACHINE_ONLY_ENV" --argjson keys "$MACHINE_ONLY_KEYS" '
     if .env then .env |= with_entries(select(.key | IN($machine[]) | not)) else . end
-    | if .env == {} then del(.env) else . end' "$1" | tr -d '\r'
+    | if .env == {} then del(.env) else . end
+    | delpaths([$keys[] | [.]])' "$1" | tr -d '\r'
+}
+
+identity_value() {
+  [ -f "$IDENTITY_FILE" ] || return 0
+  sed -n "s/^$1=//p" "$IDENTITY_FILE" | tail -1 | tr -d '\r"'"'"
+}
+
+to_template() {
+  local text key value
+  text="$(tr -d '\r' < "$1")"
+  for key in $IDENTITY_KEYS; do
+    value="$(identity_value "$key")"
+    [ -n "$value" ] || continue
+    text="$(printf '%s\n' "$text" | V="$value" K="$key" perl -pe 's/\Q$ENV{V}\E/{{$ENV{K}}}/g')"
+  done
+  printf '%s\n' "$text"
+}
+
+from_template() {
+  local text key value
+  text="$(tr -d '\r' < "$1")"
+  for key in $IDENTITY_KEYS; do
+    value="$(identity_value "$key")"
+    [ -n "$value" ] || continue
+    text="$(printf '%s\n' "$text" | V="$value" K="$key" perl -pe 's/\{\{\Q$ENV{K}\E\}\}/$ENV{V}/g')"
+  done
+  printf '%s\n' "$text"
 }
 
 merge_machine_settings() {
@@ -48,9 +82,10 @@ merge_machine_settings() {
     tr -d '\r' < "$repo_settings"
     return
   fi
-  jq -s --argjson machine "$MACHINE_ONLY_ENV" '
+  jq -s --argjson machine "$MACHINE_ONLY_ENV" --argjson keys "$MACHINE_ONLY_KEYS" '
     (.[1].env // {} | with_entries(select(.key | IN($machine[])))) as $keep
-    | if ($keep | length) > 0 then .[0] * {env: $keep} else .[0] end' \
+    | (.[1] | with_entries(select(.key | IN($keys[])))) as $top
+    | (if ($keep | length) > 0 then .[0] * {env: $keep} else .[0] end) + $top' \
     "$repo_settings" "$machine_settings" | tr -d '\r'
 }
 
@@ -61,7 +96,7 @@ fingerprint() {
       tr -d '\r' < "$f"
     done) | cksum
   else
-    tr -d '\r' < "$1" | cksum
+    to_template "$1" | cksum
   fi
 }
 
@@ -103,6 +138,32 @@ repo_skills() {
   return 0
 }
 
+agent_skill_lines() {
+  local lock="$HOME/.agents/.skill-lock.json" dir name
+  [ -f "$lock" ] || return 0
+  for dir in "$CLAUDE_DIR"/skills/*; do
+    [ -L "$dir" ] || continue
+    name="$(basename "$dir")"
+    jq -r --arg n "$name" '.skills[$n].source // empty | "\(.) \($n)"' "$lock"
+  done | LC_ALL=C sort
+}
+
+agent_skills_state() {
+  local machine
+  machine="$(agent_skill_lines)"
+  if [ ! -f "$REPO_DIR/agent-skills.txt" ]; then echo machine-only
+  elif [ -z "$machine" ]; then echo repo-only
+  elif [ "$(printf '%s\n' "$machine" | cksum)" = "$(tr -d '\r' < "$REPO_DIR/agent-skills.txt" | cksum)" ]; then echo same
+  else echo differs
+  fi
+}
+
+check_no_emails() {
+  local hits
+  hits="$(grep -rEl "$EMAIL_PATTERN" "$@" 2>/dev/null || true)"
+  [ -z "$hits" ] || fail "email address found in: $hits — this repo is public. Add it to $IDENTITY_FILE (PERSONAL_EMAIL=... or WORK_EMAIL=...) and export again."
+}
+
 list_names() {
   local dir=$1 f
   for f in "$dir"/*.md; do
@@ -120,6 +181,8 @@ cmd_status() {
 
   row "$(settings_state)" settings.json
   row "$(state "$REPO_DIR/statusline-command.sh" "$CLAUDE_DIR/statusline-command.sh")" statusline-command.sh
+  row "$(state "$REPO_DIR/global/CLAUDE.md" "$CLAUDE_DIR/CLAUDE.md")" global/CLAUDE.md
+  row "$(agent_skills_state)" agent-skills.txt
   for name in $( { list_names "$REPO_DIR/rules"; list_names "$CLAUDE_DIR/rules"; } | LC_ALL=C sort -u); do
     row "$(state "$REPO_DIR/rules/$name" "$CLAUDE_DIR/rules/$name")" "rules/$name"
   done
@@ -149,6 +212,17 @@ cmd_export() {
   tr -d '\r' < "$CLAUDE_DIR/statusline-command.sh" > "$REPO_DIR/statusline-command.sh"
   info "exported statusline-command.sh"
 
+  if [ -f "$CLAUDE_DIR/CLAUDE.md" ]; then
+    mkdir -p "$REPO_DIR/global"
+    to_template "$CLAUDE_DIR/CLAUDE.md" > "$REPO_DIR/global/CLAUDE.md"
+    info "exported global/CLAUDE.md"
+  fi
+
+  if [ -n "$(agent_skill_lines)" ]; then
+    agent_skill_lines > "$REPO_DIR/agent-skills.txt"
+    info "exported agent-skills.txt"
+  fi
+
   mkdir -p "$REPO_DIR/rules"
   for f in "$REPO_DIR"/rules/*.md; do
     [ -e "$f" ] || continue
@@ -162,8 +236,9 @@ cmd_export() {
   done
   for f in "$CLAUDE_DIR"/rules/*.md; do
     [ -e "$f" ] || continue
-    tr -d '\r' < "$f" > "$REPO_DIR/rules/$(basename "$f")"
+    to_template "$f" > "$REPO_DIR/rules/$(basename "$f")"
   done
+  check_no_emails "$REPO_DIR/rules" "$REPO_DIR/global" "$REPO_DIR/settings.json"
   info "exported rules: $(list_names "$REPO_DIR/rules" | tr '\n' ' ')"
 
   mkdir -p "$REPO_DIR/skills"
@@ -223,7 +298,7 @@ cmd_publish() {
 }
 
 cmd_import() {
-  local name f tmp
+  local name f tmp key
   mkdir -p "$CLAUDE_DIR/rules" "$CLAUDE_DIR/skills"
 
   if [ "$(settings_state)" != same ]; then
@@ -247,6 +322,18 @@ cmd_import() {
   fi
   chmod +x "$CLAUDE_DIR/statusline-command.sh"
 
+  if [ -f "$REPO_DIR/global/CLAUDE.md" ] && [ "$(state "$REPO_DIR/global/CLAUDE.md" "$CLAUDE_DIR/CLAUDE.md")" != same ]; then
+    [ -f "$CLAUDE_DIR/CLAUDE.md" ] && cp "$CLAUDE_DIR/CLAUDE.md" "$CLAUDE_DIR/CLAUDE.md.bak.$STAMP"
+    from_template "$REPO_DIR/global/CLAUDE.md" > "$CLAUDE_DIR/CLAUDE.md"
+    info "imported global/CLAUDE.md"
+  fi
+
+  for key in $IDENTITY_KEYS; do
+    if grep -rqs "{{$key}}" "$REPO_DIR/rules" "$REPO_DIR/global" && [ -z "$(identity_value "$key")" ]; then
+      warn "$key is not set in $IDENTITY_FILE — rules keep the {{$key}} placeholder until you add it and import again"
+    fi
+  done
+
   for f in "$REPO_DIR"/rules/*.md; do
     [ -e "$f" ] || continue
     name="$(basename "$f")"
@@ -254,7 +341,7 @@ cmd_import() {
       cp "$CLAUDE_DIR/rules/$name" "$CLAUDE_DIR/rules/$name.bak.$STAMP"
       info "backed up rules/$name -> rules/$name.bak.$STAMP"
     fi
-    cp "$f" "$CLAUDE_DIR/rules/$name"
+    from_template "$f" > "$CLAUDE_DIR/rules/$name"
   done
   info "imported rules: $(list_names "$REPO_DIR/rules" | tr '\n' ' ')"
   for f in "$CLAUDE_DIR"/rules/*.md; do

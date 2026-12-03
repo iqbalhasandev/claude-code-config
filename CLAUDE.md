@@ -37,8 +37,11 @@ Windows). `sync.sh` copies it between `~/.claude` and the repository. The human 
    `repo-only` items to this machine.
 6. Give the user the PR link. After merge, remind them to run `git pull && ./sync.sh import` on the
    other machines and restart Claude Code.
-7. If a plugin or MCP server was added or removed, also update `install.sh` and README sections 3 and 4
-   on the same branch before the PR is merged.
+7. Plugins and marketplaces need no `install.sh` change: it reads them from `settings.json`. If an MCP
+   server was added or removed, update the `add_mcp` lines in `install.sh`. Either way, update README
+   sections 3 and 4 on the same branch before the PR is merged.
+8. Never put an email address in a shared file. `sync.sh` swaps the values in `~/.claude/identity.env`
+   for `{{PERSONAL_EMAIL}}` / `{{WORK_EMAIL}}` and refuses to export any other address.
 
 ## Asking the user
 

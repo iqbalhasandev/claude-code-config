@@ -7,6 +7,7 @@ Point Claude Code at this repository on a fresh machine and it can configure its
 clicking. Everything here is user-scope — it applies to every project on the machine, not just one repo.
 
 **Snapshot taken:** 2026-09-21 on macOS (Darwin 27.0.0), zsh, Claude Code 2.1.278 ·
+**Last full refresh:** 2026-12-03 on macOS, Claude Code 2.1.335, Node 26.13.0 ·
 **Windows support added:** 2026-10-10 on Windows 11 (Git Bash), Claude Code 2.1.292
 
 **Supported platforms:** macOS and Windows 11. Both use the same `settings.json`, rules, skills and
@@ -51,6 +52,10 @@ The installer is idempotent. It backs up any existing `~/.claude/settings.json` 
 `~/.claude/statusline-command.sh` to `*.bak.<timestamp>` before overwriting.
 
 ### After the installer
+
+The installer also asks for your personal and work email once (for `rules/git-identity.md`, see
+[Identity placeholders](#identity-placeholders)) and runs `caveman setup` (see
+[section 7](#7-always-on-modes--caveman-and-ponytail)).
 
 Three things need a human, on both platforms:
 
@@ -204,10 +209,12 @@ Nothing is ever pushed straight to `main`.
 
 | Shared on every machine (synced) | Stays on each machine (never synced) |
 | --- | --- |
-| `settings.json`, except machine-only keys | `env.CLAUDE_CODE_GIT_BASH_PATH`, `env.MCP_TIMEOUT` and any key listed in `MACHINE_ONLY_ENV` in `sync.sh` |
+| `settings.json`, except machine-only keys | `hooks`, the caveman proxy env keys, `env.CLAUDE_CODE_GIT_BASH_PATH`, `env.MCP_TIMEOUT` (see `MACHINE_ONLY_ENV` and `MACHINE_ONLY_KEYS` in `sync.sh`) |
 | `statusline-command.sh` | `~/.claude.json` — MCP servers, account, OAuth |
-| `rules/*.md` | memories, sessions, history, caches |
+| `global/CLAUDE.md` → `~/.claude/CLAUDE.md` | `~/.claude/identity.env` — emails behind the rule placeholders |
+| `rules/*.md`, with emails as placeholders | memories, sessions, history, caches |
 | `skills/<name>/` — real directories only, not `synced/`, not symlinks | plugin and MCP installs — `install.sh` handles those |
+| `agent-skills.txt` — the symlinked `~/.agents/skills` packages | |
 
 ### Commands
 
@@ -271,9 +278,11 @@ this machine; it warns instead, so that rule can be published or removed on purp
 
 These are not file-synced. When adding or removing one:
 
-1. Run `./sync.sh publish` as usual — this records the `enabledPlugins` change in `settings.json`.
-2. On the same `sync/...` branch, update `PLUGINS` or the `add_mcp` lines in `install.sh`, and sections
-   [3](#3-plugins) or [4](#4-mcp-servers) of this README. Commit and push; the open PR updates.
+1. Run `./sync.sh publish` as usual — this records the `enabledPlugins` and `extraKnownMarketplaces`
+   change in `settings.json`. `install.sh` reads plugins from there, so nothing else is needed for them.
+2. For an MCP server, add an `add_mcp` line to `install.sh` on the same `sync/...` branch. Update
+   sections [3](#3-plugins) or [4](#4-mcp-servers) of this README either way. Commit and push; the open
+   PR updates.
 3. After merge, other machines run `git pull && ./install.sh`. It is idempotent.
 
 ### Reading `status` and fixing differences
@@ -308,21 +317,30 @@ The full file lives in [`settings.json`](settings.json). What each key does:
 "effortLevel": "high",
 "modelSettings": {
   "claude-opus-5": { "effortLevel": "xhigh" },
-  "claude-opus-5-5": { "effortLevel": "medium" }
+  "claude-opus-5-5": { "effortLevel": "medium" },
+  "claude-sonnet-5-5": { "effortLevel": "medium" }
 },
 "switchModelsOnFlag": true
 ```
 
 Default model is Opus with the standard context window. Baseline reasoning effort is `high`; Opus 5
-runs at `xhigh` and Opus 5.5 at `medium`. The per-model blocks override the global `effortLevel`, so
+runs at `xhigh`, Opus 5.5 and Sonnet 5.5 at `medium`. The per-model blocks override the global `effortLevel`, so
 changing `effortLevel` alone will not affect those sessions. `switchModelsOnFlag` is on as set by
 `/config`.
 
 ### Subagent model
 
 ```json
-"env": { "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet" }
+"env": {
+  "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+  "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP": "1",
+  "ENABLE_TOOL_SEARCH": "true"
+}
 ```
+
+`ENABLE_TOOL_SEARCH` defers MCP tool schemas until a tool is searched for, which keeps the many plugin
+MCP servers from filling the context. `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP` stops long
+background shells (dev servers, test runs) from being killed under memory pressure.
 
 Subagents run on Sonnet unless a launch names a model explicitly. This pairs with
 [`rules/subagent-models.md`](rules/subagent-models.md), which tells Claude when to override it with Opus.
@@ -395,8 +413,8 @@ starting a workflow on their own.
 
 ### Plugins and marketplaces
 
-`enabledPlugins` and `extraKnownMarketplaces` are documented in [section 3](#3-plugins). All four
-marketplaces (`claude-plugins-official`, `caveman`, `ponytail` and `remotion`) are declared in `extraKnownMarketplaces`.
+`enabledPlugins` and `extraKnownMarketplaces` are documented in [section 3](#3-plugins). They are the
+single source for `install.sh`.
 
 ---
 
@@ -439,7 +457,11 @@ reset timestamps. The script works on macOS, Linux and Windows (Git Bash):
 
 ## 3. Plugins
 
-Four marketplaces are registered:
+`install.sh` reads both lists straight from `settings.json` (`extraKnownMarketplaces` and
+`enabledPlugins`), so adding a plugin on one machine and running `./sync.sh publish` is enough: the next
+`./install.sh` on any machine installs it. No hard-coded list to keep in step.
+
+Eight marketplaces:
 
 | Marketplace | Source |
 | --- | --- |
@@ -447,250 +469,246 @@ Four marketplaces are registered:
 | `caveman` | github: `JuliusBrussee/caveman` |
 | `ponytail` | github: `DietrichGebert/ponytail` |
 | `remotion` | github: `remotion-dev/claude-code-plugin` |
+| `ui-ux-pro-max-skill` | github: `nextlevelbuilder/ui-ux-pro-max-skill` |
+| `agricidaniel-claude-seo` | github: `AgriciDaniel/claude-seo` |
+| `cloudflare` | github: `cloudflare/skills` |
+| `hyperframes` | github: `heygen-com/hyperframes` |
 
-Eleven plugins, all installed at **user** scope, all enabled:
+Fifteen plugins, all at **user** scope, all enabled. Versions as of 2026-12-03 on macOS:
 
-| Plugin | Marketplace | Version | What it adds |
+| Plugin | Version | What it adds | Why it is on |
 | --- | --- | --- | --- |
-| `superpowers` | official | 6.4.1 | Process skills: brainstorming, TDD, systematic debugging, writing/executing plans, code review, git worktrees |
-| `frontend-design` | official | `b860d6f2` | Visual design guidance for new or reshaped UI |
-| `context7` | official | `b860d6f2` | Context7 MCP server + doc-lookup skill |
-| `playwright` | official | `b860d6f2` | Playwright browser-automation MCP server |
-| `chrome-devtools-mcp` | official | 1.9.0 | Chrome DevTools MCP: performance traces, network, a11y, memory, cookies |
-| `claude-code-setup` | official | 1.0.0 | Automation recommender — suggests hooks/subagents/skills for a codebase |
-| `playground` | official | `b860d6f2` | Builds interactive single-file HTML playgrounds |
-| `swift-lsp` | official | 1.0.0 | Swift language server integration |
-| `caveman` | caveman | 2.7.0 | Compressed-output mode, cavecrew subagents, workflow skills, Caveman Cloud cost tooling |
-| `ponytail` | ponytail | 5.2.0 | "Lazy senior dev" mode: smallest complete change, audit/review/debt skills |
-| `remotion` | remotion | 4.0.535 | Remotion video skills: create, render, captions, maps, studio |
-
-Reinstall:
-
-```bash
-claude plugin marketplace add anthropics/claude-plugins-official
-claude plugin marketplace add JuliusBrussee/caveman
-claude plugin marketplace add DietrichGebert/ponytail
-claude plugin marketplace add remotion-dev/claude-code-plugin
-
-claude plugin install superpowers@claude-plugins-official
-claude plugin install frontend-design@claude-plugins-official
-claude plugin install context7@claude-plugins-official
-claude plugin install playwright@claude-plugins-official
-claude plugin install chrome-devtools-mcp@claude-plugins-official
-claude plugin install claude-code-setup@claude-plugins-official
-claude plugin install playground@claude-plugins-official
-claude plugin install swift-lsp@claude-plugins-official
-claude plugin install caveman@caveman
-claude plugin install ponytail@ponytail
-claude plugin install remotion@remotion
-```
-
-`install.sh` does this, then writes the `enabledPlugins` block so the set is enabled without further
-prompting.
+| `superpowers` | 7.0.2 | Process skills: brainstorming, TDD, systematic debugging, writing and executing plans, subagent-driven development, code review, worktrees | The working method for every non-trivial task: brainstorm, spec, plan, build with subagents, review |
+| `caveman` | git `a0109974` | Terse "caveman" output mode, `cavecrew` subagents, workflow skills, compression tools | Cuts output tokens on every reply. Always on, see [section 7](#7-always-on-modes--caveman-and-ponytail) |
+| `ponytail` | 5.2.0 | "Lazy senior developer" mode: smallest complete change, audit, review and debt skills | Stops over-building. Always on, see [section 7](#7-always-on-modes--caveman-and-ponytail) |
+| `frontend-design` | 1.1.1 | Visual design guidance for new or reshaped UI | Better first drafts of UI |
+| `ui-ux-pro-max` | 2.15.0 | UI/UX knowledge base: styles, palettes, font pairings, UX rules, design-system, banner and slide skills | Reference for UI phases and design reviews |
+| `context7` | git `e599fbce` | Context7 MCP server and doc-lookup skill | Current library docs instead of training data (see `rules/context7.md`) |
+| `playwright` | git `e599fbce` | Playwright browser MCP server | Browser checks without asking (see `rules/browser-checks.md`) |
+| `chrome-devtools-mcp` | 1.11.0 | Chrome DevTools MCP: performance traces, network, a11y, memory, cookies | Performance and front-end debugging |
+| `playground` | git `e599fbce` | Single-file interactive HTML playgrounds | Mock new UI before building it |
+| `claude-code-setup` | 1.0.0 | Automation recommender for hooks, subagents and skills | Setting up Claude Code in a new codebase |
+| `swift-lsp` | 1.0.0 | Swift language server | Swift / macOS app work. Harmless elsewhere; turn off on Windows if wanted |
+| `remotion` | 4.0.535 | Remotion video skills: create, render, captions, maps, studio | Tutorial videos rendered from React |
+| `hyperframes` | 0.9.10 | HTML-to-video skills and CLI | Second video pipeline (launch films, explainers, captions) |
+| `claude-seo` | 2.5.0 | SEO audits: technical, schema, content, local, GEO, sitemap and more, plus SEO subagents | Ranking work on public sites |
+| `cloudflare` | 1.0.2 | Workers, Durable Objects, Wrangler, Turnstile, web-perf skills and the Cloudflare MCP | Cloudflare config and Workers code |
 
 ### Plugins synced from claude.ai
 
-Four more plugins load automatically from the Claude account after `/login`, under
-`~/.claude/plugins/synced/`. They are not installed by `install.sh` and do not appear in `enabledPlugins`:
-
-| Plugin | Version | What it adds |
-| --- | --- | --- |
-| `design` | 1.2.0 | Design critique, accessibility review, design-system, UX copy, handoff and user-research skills |
-| `product-management` | 1.2.0 | Specs, roadmaps, sprint planning, stakeholder updates, research synthesis, competitive briefs |
-| `engineering` | 1.2.0 | Code review, architecture/ADRs, system design, debugging, incident response, testing strategy, docs |
-| `data` | 1.1.0 | SQL, data exploration, statistics, visualisation, dashboards, analysis validation |
-
-Several of them ship MCP connectors (Figma, Linear, Notion, Slack, Datadog, Amplitude and others) that
-stay unauthenticated until each one is connected.
-
-### Note on the caveman plugin
-
-It registers a `SessionStart` hook that injects a persistent "caveman mode" instruction into every
-session — terse, compressed assistant output. It is on by default at level `full`. Turn it off per
-session with `/caveman off`, or drop the plugin if that style is unwanted. No hook is defined in
-`settings.json` itself; the hook is entirely the plugin's.
+More plugins load from the Claude account after `/login`, under `~/.claude/plugins/synced/`:
+`design`, `product-management`, `engineering` and `data`. They are not installed by `install.sh` and do
+not appear in `enabledPlugins`. Some ship MCP connectors (Figma, Linear, Notion, Slack, Amplitude and
+others) that stay unauthenticated until each one is connected.
 
 ---
 
 ## 4. MCP servers
 
-Five servers at user scope on macOS; four on Windows, where `markitdown` is optional. Stored in
-`~/.claude.json` under `mcpServers`, not in `settings.json`.
+Stored in `~/.claude.json` under `mcpServers`, not in `settings.json`. `install.sh` adds each one with
+`claude mcp add --scope user` and skips any that already exist.
 
-| Name | Transport | Endpoint / command | Auth |
-| --- | --- | --- | --- |
-| `context7` | http | `https://mcp.context7.com/mcp` | `Authorization: Bearer <CONTEXT7_API_KEY>` |
-| `playwright` | stdio | `npx -y @playwright/mcp@latest` | none |
-| `sequential-thinking` | stdio | `npx @modelcontextprotocol/server-sequential-thinking` | none |
-| `markitdown` | stdio | `~/.local/bin/markitdown-mcp` (macOS; optional on Windows) | none |
-| `claude-design` | http | `https://api.anthropic.com/v1/design/mcp` | Claude account, via `/design-login` |
+| Name | Transport | Endpoint / command | Auth | Why |
+| --- | --- | --- | --- | --- |
+| `context7` | http | `https://mcp.context7.com/mcp` | `CONTEXT7_API_KEY` header, optional | Library docs |
+| `playwright` | stdio | `npx -y @playwright/mcp@latest` | none | Browser automation |
+| `sequential-thinking` | stdio | `npx @modelcontextprotocol/server-sequential-thinking` | none | Step-by-step reasoning tool |
+| `claude-design` | http | `https://api.anthropic.com/v1/design/mcp` | `/design-login` | Claude Design canvas |
+| `rea` | stdio | `npx -y rea-agents@6.7.0 mcp` | none | Reverse engineering: binaries, bundles, APKs, web apps |
+| `markitdown` | stdio | `~/.local/bin/markitdown-mcp` | none | Converts PDF, Office and HTML to Markdown. Optional, needs `uv tool install markitdown-mcp` |
+| `caveman` | stdio | `~/.caveman/bin/caveman-mcp` | none | Recovers byte-exact output the caveman layer compressed. Added by `caveman setup` |
 
-Reinstall:
+Not reproduced on purpose: work-only servers (company task tracker and HR API). Their URLs and
+credentials stay off this public repository; add them by hand on a work machine.
 
-```bash
-claude mcp add --scope user --transport http context7 https://mcp.context7.com/mcp \
-  --header "Authorization: Bearer ${CONTEXT7_API_KEY}"
-
-claude mcp add --scope user playwright -- npx -y @playwright/mcp@latest
-claude mcp add --scope user sequential-thinking -- npx @modelcontextprotocol/server-sequential-thinking
-claude mcp add --scope user markitdown -- "$HOME/.local/bin/markitdown-mcp"
-claude mcp add --scope user --transport http claude-design https://api.anthropic.com/v1/design/mcp
-```
-
-Verify with `claude mcp list`.
-
-### Secrets
-
-The Context7 key is **not** in this repository. Export `CONTEXT7_API_KEY` before running `install.sh`,
-or skip it — Context7 works without a key at a lower rate limit and `npx ctx7@latest login` can add one
-later. Every other server is either unauthenticated or uses the Claude account's own OAuth.
-
-### Plugin-provided MCP servers
-
-The `context7`, `playwright` and `chrome-devtools-mcp` plugins each ship their own MCP server, so those
-appear twice in a session (once as the user-scope server above, once namespaced as
-`plugin_<name>_<server>`). Harmless, but worth knowing before debugging a "duplicate tools" surprise —
-removing the user-scope `context7` and `playwright` entries is safe if only the plugin copies are wanted.
+The `context7`, `playwright`, `chrome-devtools-mcp` and `cloudflare` plugins ship their own MCP servers
+too, so some tools appear twice (once user-scope, once as `plugin_<name>_<server>`). Harmless.
 
 ---
 
-## 5. Global rules — `~/.claude/rules/`
+## 5. Global instructions — `~/.claude/CLAUDE.md` and `~/.claude/rules/`
 
-Every `.md` file in `~/.claude/rules/` is auto-loaded into the system prompt of every session, in every
-project. There is no `~/.claude/CLAUDE.md` on this setup — the rules directory carries that role.
+Both load into every session in every project.
+
+- [`global/CLAUDE.md`](global/CLAUDE.md) → `~/.claude/CLAUDE.md`. Only points at the `graphify` skill
+  (`/graphify`). Not to be confused with this repo's own [`CLAUDE.md`](CLAUDE.md), which is the sync
+  procedure Claude follows inside this repository.
+- [`rules/`](rules/) → `~/.claude/rules/`. Each file is one standing rule:
 
 | File | Effect |
 | --- | --- |
-| [`rules/code-comments.md`](rules/code-comments.md) | Minimal-comment policy across every language. Zero inline comments by default; a comment is treated as a defect unless it documents a non-obvious invariant, a specific prevented bug, an external spec reference, a deliberate convention deviation, or unexpressible type info. Caps allowed comments at ~1 per 30 lines, max 2 lines each. Reasoning belongs in commit messages, PRs or `docs/`, never in source. |
-| [`rules/context7.md`](rules/context7.md) | Forces the `ctx7` CLI for any library/framework/SDK/API/CLI/cloud-service question, even well-known ones, in preference to web search and to training data. Documents the two-step flow (`ctx7 library <name>` to resolve an `/org/project` id, then `ctx7 docs <id> "<query>"`), one concept per query, max 3 commands per question, and explicitly forbids silently falling back to training data on a quota error. |
-| [`rules/model-usage.md`](rules/model-usage.md) | Hard model and effort limits for every session. Never runs any Fable model (main session, subagent, workflow or `model` override), never runs Opus at ultra or max effort, and never starts ultracode or multi-agent "ultra" runs. If a task seems to need one, Claude stops and asks first, naming the model or effort level and why; a "no" holds for the rest of that work. Agents default to Opus or Sonnet at normal effort, Haiku for cheap mechanical work. |
-| [`rules/test-runs.md`](rules/test-runs.md) | Test-run discipline for every framework (Jest, Vitest, PHPUnit/Pest, pytest, Go, RSpec, Cargo and others). While implementing, only the test files or cases the change touches run, named explicitly and in single-process / no-watch mode. The full suite runs exactly once, as the final verification step, and every failure in it is reported by name, including failures the change did not cause. |
-| [`rules/subagent-models.md`](rules/subagent-models.md) | Model routing for every subagent launch (Agent tool, workflows, parallel batches). Sonnet is the default for implementation, search, tests, docs and mockups; Opus is reserved for reviews and work Sonnet cannot do reliably (architecture, cross-cutting refactors, unclear-cause debugging, money-safety or security reasoning, consistency passes). Every Sonnet subagent gets a complete nine-part brief (goal and done criteria, context, scope, read-first paths, applicable rules, pattern to copy, method with a verify loop, known traps, report format), and user-facing, money-related or cross-cutting Sonnet output goes through an Opus review before it counts as finished. |
+| [`ask-questions.md`](rules/ask-questions.md) | Every question goes through the AskUserQuestion tool: 4 options, recommended first, one-line trade-off each |
+| [`artifact-publish-permission.md`](rules/artifact-publish-permission.md) | Never publish or redeploy an Artifact without asking for that specific publish |
+| [`brainstorming-no-ponytail.md`](rules/brainstorming-no-ponytail.md) | Ponytail's "smallest change" bias is off while brainstorming or designing; think wide, the user picks scope |
+| [`browser-checks.md`](rules/browser-checks.md) | Full permission to verify UI in a real browser (Chrome extension, DevTools MCP, Playwright) without asking; no destructive actions |
+| [`code-comments.md`](rules/code-comments.md) | Zero inline comments by default; rare exceptions only (invariant, prevented bug, spec reference) |
+| [`context7.md`](rules/context7.md) | Use the `ctx7` CLI for any library, framework, SDK or CLI question; no silent fallback to training data |
+| [`deploy-guides.md`](rules/deploy-guides.md) | A branch with deploy-time steps gets `docs/deployment/<branch>.md` before the PR |
+| [`git-identity.md`](rules/git-identity.md) | Which GitHub account and commit email to use for personal work and for work projects. Emails are placeholders, see below |
+| [`model-usage.md`](rules/model-usage.md) | Never run Fable models, never Opus at ultra or max effort, never ultracode runs without asking |
+| [`pr-assignee.md`](rules/pr-assignee.md) | Every PR is assigned to the user and labelled from the repo's own labels |
+| [`project-memory.md`](rules/project-memory.md) | Save, update and prune project memory automatically. See [section 8](#8-memory-guide) |
+| [`subagent-models.md`](rules/subagent-models.md) | Sonnet builds, Opus reviews; every subagent gets a complete nine-part brief |
+| [`test-runs.md`](rules/test-runs.md) | Targeted tests while working, full suite once at the end |
+| [`token-optimization.md`](rules/token-optimization.md) | Search before reading, small review diffs, one review pass, short replies |
 
-To add a rule: drop another `.md` in `~/.claude/rules/`. No registration needed. Then run
-`./sync.sh publish` to share it with every other machine.
+### Identity placeholders
+
+This repository is public, so no email address is stored in it. `rules/git-identity.md` holds
+`{{PERSONAL_EMAIL}}` and `{{WORK_EMAIL}}`. The real values live only in `~/.claude/identity.env`:
+
+```
+PERSONAL_EMAIL=you@example.com
+WORK_EMAIL=you@company.example
+```
+
+`install.sh` asks for them on first run and writes that file (mode 600). `sync.sh import` fills the
+placeholders in; `sync.sh export` and `publish` turn the values back into placeholders, and refuse to
+export if any other email address is left in a rule, `global/CLAUDE.md` or `settings.json`.
+
+To add a rule: drop a `.md` file in `~/.claude/rules/`, then `./sync.sh publish`.
 
 ---
 
 ## 6. Skills
 
-Three separate sources feed the skill list.
+Four sources feed the skill list:
 
-### a. Caveman skills
+| Source | Where | Synced how |
+| --- | --- | --- |
+| Plugins | `plugin:skill` names, from [section 3](#3-plugins) | `install.sh` installs the plugins |
+| Local skill folders | real folders in `~/.claude/skills/` | copied by `sync.sh` from [`skills/`](skills/) |
+| `skills` CLI packages | `~/.agents/skills/`, symlinked into `~/.claude/skills/` | listed in [`agent-skills.txt`](agent-skills.txt); `install.sh` runs `npx skills add <source> --skill <names> -g -a claude-code -y` |
+| claude.ai account | `~/.claude/skills/synced/` | automatic after `/login`; never copy it |
 
-The `caveman` plugin ships the caveman skill set on both platforms, namespaced as `caveman:<name>`:
+Local skill folders: `animation-vocabulary`, `apple-design`, `context7-mcp`, `find-docs`, `graphify`,
+`multi-account-subagent-driven-development`, `omni-subagent-driven-development`, `remotion-*` (13),
+`reverse-engineer-anything`, `tailwind-design-system`. `graphify` also needs the Python package:
+`uv tool install graphifyy` (the installer does it when `uv` exists).
 
-`cavecrew`, `caveman`, `caveman-commit`, `caveman-compress`, `caveman-discover`,
-`caveman-evidence-review`, `caveman-explore`, `caveman-help`, `caveman-init`, `caveman-learn`,
-`caveman-manage`, `caveman-optimize`, `caveman-review`, `caveman-setup`, `caveman-stats`,
-`investigate-first`, `lean-build`, `migration`, `safe-refactor`, `surgical-patch`, `verify-and-stop`
+`agent-skills.txt` packages (macOS and Linux; Windows uses the plugin copies, since symlinks need
+Developer Mode):
 
-**macOS** also has the same skills un-namespaced, installed from `JuliusBrussee/caveman` into
-`~/.agents/skills` and tracked in `~/.agents/.skill-lock.json`. Each entry in `~/.claude/skills/` is a
-symlink to `~/.agents/skills/<name>`. `~/.agents/skills` also holds `compress`, `find-skills` and
-`context7-mcp`, which are **not** symlinked into `~/.claude/skills` and therefore not active.
-`install.sh` recreates this on macOS and Linux.
+- `JuliusBrussee/caveman`: the un-namespaced caveman set plus the workflow skills `investigate-first`,
+  `lean-build`, `migration`, `safe-refactor`, `surgical-patch`, `verify-and-stop`, `megacave`,
+  `ultracave`.
+- `shadcn/ui`: `shadcn`, `migrate-radix-to-base`.
+- `vercel-labs/skills`: `find-skills`.
 
-**Windows** uses the plugin copies only. `install.sh` skips the `~/.agents/skills` clone and symlinks
-there, because the plugin already provides every skill and symlinks need Developer Mode on Windows.
-
-The workflow skills are the genuinely reusable part of that set — `investigate-first` (evidence-ranked
-diagnosis before editing), `lean-build` (scope-bounded feature work), `migration` (reversible
-transitions), `safe-refactor` (behaviour-preserving restructuring), `surgical-patch` (narrowest-layer
-bug fix), `verify-and-stop` (validation without scope creep).
-
-### b. Local skill directories
-
-Real directories (not symlinks) in `~/.claude/skills/`:
-
-- `find-docs` — documentation lookup for any library/framework/SDK/CLI/cloud service.
-- `context7-mcp` — same intent, routed through the Context7 MCP server instead of the CLI.
-- `graphify` — turns code, docs, papers, images or video into a queryable knowledge graph. Triggered by
-  `/graphify`.
-- `remotion-*` (13 directories: `remotion-best-practices`, `-captions`, `-create`, `-docs`,
-  `-interactivity`, `-maps`, `-markup`, `-multimedia`, `-render`, `-saas`, `-studio`, `-upgrade`) —
-  Remotion video skills, un-namespaced copies of the `remotion` plugin's skills.
-
-All are in this repo under [`skills/`](skills/) and are copied in by the installer.
-
-### c. Skills synced from claude.ai
-
-`~/.claude/skills/synced/<account-id>/` is populated automatically from the Claude account after
-`/login` — no manual step. On this machine it carries: `docs`, `docx`, `google-workspace`, `pdf`, `pptx`,
-`xlsx`, `morning`, `import-memory`, `skill-creator`, `prompt-master`. Do not copy this directory between
-machines; let it re-sync.
+`sync.sh export` rebuilds `agent-skills.txt` from `~/.agents/.skill-lock.json`, for every symlink in
+`~/.claude/skills/`.
 
 ---
 
-## 7. Hooks
+## 7. Always-on modes — caveman and ponytail
 
-None configured in `settings.json`.
+Both turn on by themselves at the start of every session. Nothing to activate by hand.
 
-The only active hook is the `SessionStart` hook shipped by the `caveman` plugin. If a hook is wanted
-later, it goes in `settings.json` under `hooks` — the harness runs it, so it cannot be expressed as a
-memory or a rule.
+| Mode | Turned on by | What it does | Change or stop it |
+| --- | --- | --- | --- |
+| **caveman** (level `full`) | `SessionStart` hook of the `caveman` plugin, plus the caveman CLI layer hooks | Terse replies: no filler, articles or pleasantries; all technical content kept. Code, commits, PRs and memory files stay normal prose | `/caveman lite\|full\|ultra`, or say "stop caveman" / "normal mode" |
+| **ponytail** (level `full`) | `SessionStart` hook of the `ponytail` plugin | "Lazy senior developer": smallest complete change, reuse before writing, no speculative code, ends each reply with what was skipped | `/ponytail lite\|full\|ultra`, or "stop ponytail". Off during brainstorming by `rules/brainstorming-no-ponytail.md` |
+| **superpowers** | `SessionStart` hook of the `superpowers` plugin | Loads `using-superpowers`, so the matching process skill runs before any task | Always on; skills decide when they apply |
+
+### The caveman CLI layer
+
+Separate from the plugin. `@caveman-ai/cli` (`npm install -g @caveman-ai/cli`) runs
+`caveman setup --yes --agents claude`, which:
+
+- starts a local proxy (`~/.caveman/bin/caveman-proxy`) and points Claude Code at it with
+  `env.ANTHROPIC_BASE_URL=http://127.0.0.1:8787/w/claude`;
+- adds the "Auto" model option (`caveman-auto`) that picks model and effort per turn;
+- writes hooks for every event (session, prompt, tool use, compaction, stop) that compress tool output
+  and keep the originals recoverable through the `caveman` MCP server;
+- installs `caveman-blocks`, a `PreToolUse` Bash hook that turns repeated shell scripts into verified
+  blocks.
+
+Those hooks and env keys hold absolute paths for one machine, so `sync.sh` treats them as
+**machine-only**: `publish` never sends them, `import` keeps them. Each machine gets its own copy from
+`caveman setup`. Skip the layer with `CAVEMAN_LAYER=0 ./install.sh`. If Claude Code cannot reach the
+API after a reboot, the proxy is not running: run `caveman setup` again, or remove
+`ANTHROPIC_BASE_URL` from `~/.claude/settings.json`.
 
 ---
 
-## 8. Not in this repository (and why)
+## 8. Memory guide
+
+Memory is per project and private, so none of it is in this repository. What is shared is the rule
+that drives it, [`rules/project-memory.md`](rules/project-memory.md):
+
+- Location: `~/.claude/projects/<project-slug>/memory/`. `MEMORY.md` is the index loaded into every
+  session; one line per memory, at most 150 characters, under 30 lines.
+- Each memory is one file with frontmatter (`name`, `description`, `metadata.type`: `user`,
+  `feedback`, `project` or `reference`), at most about 12 lines. Feedback and decisions carry
+  **Why:** and **How to apply:** lines.
+- Saved without asking: decisions, context a later session needs, local dev logins and test accounts,
+  tools set up in the session, corrections. Never production secrets.
+- Read `MEMORY.md` at the start of every session; open a linked file only when relevant; fix or delete
+  wrong and stale entries right away.
+
+On a new machine memory starts empty and rebuilds as you work. To carry a project's memory over, copy
+its `~/.claude/projects/<slug>/memory/` folder by hand (the slug is the project path with `/` turned
+into `-`). Long-running work keeps its ledger in the project (for example `docs/superpowers/`), not in
+memory.
+
+---
+
+## 9. Not in this repository (and why)
 
 | Thing | Why it is excluded |
 | --- | --- |
 | Context7 API key | Secret. Supply via `CONTEXT7_API_KEY`. |
-| `~/.claude.json` in full | Contains OAuth account data, `userID`, `machineID`, telemetry counters, feature-flag caches and per-project history. Only the `mcpServers` subset is reproduced, as commands. |
-| `~/.claude/projects/*/memory/` | Per-project memories, machine-local and often private. Rebuild naturally. |
-| `~/.claude/history.jsonl`, `sessions/`, `telemetry/`, `shell-snapshots/`, `paste-cache/` | Session state and caches. Regenerated. |
-| `~/.claude/plugins/cache/`, `marketplaces/` | Regenerated by `claude plugin install`. |
+| `~/.claude/identity.env` | Personal and work emails. Asked by `install.sh`. |
+| Caveman hooks and proxy env | Absolute per-machine paths. Rebuilt by `caveman setup`. |
+| Work MCP servers | Company endpoints and credentials. Added by hand at work. |
+| `~/.claude.json` in full | OAuth account data, IDs, caches, per-project history. MCP servers are re-added as commands. |
+| `~/.claude/projects/*/memory/` | Per-project and private. See [section 8](#8-memory-guide). |
+| `history.jsonl`, `sessions/`, `telemetry/`, `shell-snapshots/`, `paste-cache/`, `file-history/` | Session state and caches. |
+| `~/.claude/plugins/cache/`, `marketplaces/`, `installed_plugins.json` | Rebuilt by `claude plugin install`. |
 | `~/.claude/skills/synced/`, `~/.claude/plugins/synced/` | Re-synced from the Claude account on login. |
-| `~/.claude/remote-settings.json`, `policy-limits.json` | Server-issued. Refetched. |
+| `remote-settings.json`, `policy-limits.json` | Server-issued. |
 
 ---
 
-## 9. Verification
+## 10. Verification
 
 After `install.sh` and `/login`:
 
 ```bash
-claude --version                       # 2.1.292 or newer
-claude plugin list                     # 9 installed plugins enabled, plus 4 synced from claude.ai
-claude mcp list                        # macOS: 5 servers; Windows: 4 (+ markitdown if installed)
-ls -l ~/.claude/rules/                 # code-comments.md, context7.md, model-usage.md,
-                                       # subagent-models.md, test-runs.md
-ls -l ~/.claude/skills/                # find-docs, context7-mcp, graphify, remotion-*, synced/ (+ caveman symlinks on macOS)
-test -x ~/.claude/statusline-command.sh && echo "statusline ok"
-./sync.sh status                       # every item: same
+claude --version                    # 2.1.335 or newer
+claude plugin list                  # 15 enabled plugins (+ claude.ai synced ones)
+claude mcp list                     # context7, playwright, sequential-thinking, claude-design, rea, caveman (+ markitdown)
+ls ~/.claude/rules                  # 14 rule files
+grep -c '{{' ~/.claude/rules/git-identity.md   # 0 once identity.env is filled
+ls -l ~/.claude/skills              # local folders + symlinks into ~/.agents/skills (macOS/Linux)
+caveman status                      # proxy layer running
+./sync.sh status                    # every item: same
 ```
 
-Then start a session and check that the status line renders gauge bars, and that the model shows as
-Opus with `[medium]` (Opus 5.5).
+Then start a session: the first reply should already be terse (caveman), end with a "skipped / risk"
+line (ponytail), and the status line should show the gauge bars.
 
 ---
 
-## 10. Reference — where each thing lives
+## 11. Reference — where each thing lives
 
 ```
 ~/.claude/
-├── settings.json              # global settings (this repo: settings.json)
-├── statusline-command.sh      # status line renderer (this repo: statusline-command.sh)
-├── rules/                     # auto-loaded global instructions (this repo: rules/)
-│   ├── code-comments.md
-│   ├── context7.md
-│   ├── model-usage.md
-│   ├── subagent-models.md
-│   └── test-runs.md
-├── skills/                    # local skills (this repo: skills/) + synced/ + macOS symlinks
-├── plugins/
-│   ├── installed_plugins.json
-│   ├── known_marketplaces.json
-│   ├── cache/                 # plugin payloads
-│   └── synced/                # plugins synced from claude.ai
-└── projects/<slug>/memory/    # per-project memory files
+├── settings.json              # repo: settings.json (minus machine-only hooks and proxy env)
+├── statusline-command.sh      # repo: statusline-command.sh
+├── CLAUDE.md                  # repo: global/CLAUDE.md
+├── identity.env               # machine only: emails for rule placeholders
+├── rules/                     # repo: rules/
+├── skills/                    # repo: skills/ + symlinks from agent-skills.txt + synced/
+├── plugins/                   # installed by install.sh from settings.json
+└── projects/<slug>/memory/    # per-project memory, never synced
 
-~/.agents/                     # macOS only
-├── .skill-lock.json           # provenance for github-sourced skills
+~/.agents/
+├── .skill-lock.json           # provenance for skills CLI packages (source of agent-skills.txt)
 └── skills/
 
-~/.claude.json                 # account state + mcpServers (secrets live here)
+~/.caveman/                    # caveman CLI layer: proxy, MCP, local stats DB
+~/.claude.json                 # account state + mcpServers
 ```
 
 ---
