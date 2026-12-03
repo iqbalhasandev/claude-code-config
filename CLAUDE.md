@@ -14,6 +14,29 @@ Windows). `sync.sh` copies it between `~/.claude` and the repository. The human 
   in the README Platform guide or in `MACHINE_ONLY_ENV`, never in the shared `settings.json`.
 - `install.sh` and `sync.sh` must keep LF line endings (`.gitattributes` enforces this).
 
+## Fresh setup procedure ("set up Claude Code from this repo")
+
+Anyone may clone this public repository, so it holds no one's identity. Ask for it; never copy the
+repository owner's values, and never guess from `git config`, the OS account or the GitHub login.
+
+1. Check the prerequisites from the README Platform guide for this OS (`claude`, `node`, `jq`, `perl`,
+   `git`; `gh` and `uv` optional). Offer to install what is missing.
+2. If `~/.claude/identity.env` does not exist, ask the user for these values with the AskUserQuestion
+   tool, up to 4 questions per call. Offer "Skip / none" as an option on each and let them type the
+   real value through "Other":
+   - `GIT_NAME` commit author name
+   - `PERSONAL_EMAIL` personal commit email
+   - `PERSONAL_GH` personal GitHub username
+   - `WORK_ORG` employer or client whose work uses another account
+   - `WORK_EMAIL` work commit email
+   - `WORK_GH` work GitHub username
+3. Write the answers to `~/.claude/identity.env` as `KEY=value` lines (skip empty ones), `chmod 600`.
+4. Ask whether to install the caveman CLI layer (local proxy + hooks; see README section 7). If no, run
+   with `CAVEMAN_LAYER=0`.
+5. Ask for an optional `CONTEXT7_API_KEY`; export it for the run only, never write it to a file here.
+6. Run `./install.sh`, then report what still needs the user: `/login`, `npx ctx7@latest login`,
+   `/design-login`, and any rule line whose `{{...}}` placeholder stayed empty.
+
 ## Sync procedure ("sync my global config")
 
 1. `git switch main && git pull`. If the working tree is dirty, ask what to do with the changes.
@@ -37,8 +60,11 @@ Windows). `sync.sh` copies it between `~/.claude` and the repository. The human 
    `repo-only` items to this machine.
 6. Give the user the PR link. After merge, remind them to run `git pull && ./sync.sh import` on the
    other machines and restart Claude Code.
-7. If a plugin or MCP server was added or removed, also update `install.sh` and README sections 3 and 4
-   on the same branch before the PR is merged.
+7. Plugins and marketplaces need no `install.sh` change: it reads them from `settings.json`. If an MCP
+   server was added or removed, update the `add_mcp` lines in `install.sh`. Either way, update README
+   sections 3 and 4 on the same branch before the PR is merged.
+8. Never put a name, email address or account in a shared file. `sync.sh` swaps every value in
+   `~/.claude/identity.env` for its `{{KEY}}` placeholder and refuses to export any other email address.
 
 ## Asking the user
 
