@@ -22,9 +22,11 @@ clicking. Everything here is user-scope — it applies to every project on the m
 
 Open Claude Code on the new machine and paste:
 
-> Clone `https://github.com/iqbalhasandev/claude-code-config` and follow its README to reproduce this
-> global Claude Code configuration on this machine. Follow the Platform guide for this OS, run
-> `install.sh`, then tell me what still needs my input (API keys, OAuth logins).
+> Clone `https://github.com/iqbalhasandev/claude-code-config` and set up Claude Code from it, following
+> its CLAUDE.md fresh setup procedure.
+
+Claude asks for your name, emails and GitHub accounts (nothing personal is stored in this repository),
+asks whether you want the caveman proxy layer and a Context7 key, then runs `install.sh`.
 
 On a machine that is already set up, use [Keeping machines in sync](#keeping-machines-in-sync) instead.
 
@@ -53,8 +55,8 @@ The installer is idempotent. It backs up any existing `~/.claude/settings.json` 
 
 ### After the installer
 
-The installer also asks for your personal and work email once (for `rules/git-identity.md`, see
-[Identity placeholders](#identity-placeholders)) and runs `caveman setup` (see
+The installer also asks once for your name, emails, GitHub accounts and work organisation (for
+`rules/git-identity.md`, see [Identity placeholders](#identity-placeholders)) and runs `caveman setup` (see
 [section 7](#7-always-on-modes--caveman-and-ponytail)).
 
 Three things need a human, on both platforms:
@@ -554,15 +556,21 @@ Both load into every session in every project.
 
 ### Identity placeholders
 
-This repository is public, so no email address is stored in it. `rules/git-identity.md` holds
-`{{PERSONAL_EMAIL}}` and `{{WORK_EMAIL}}`. The real values live only in `~/.claude/identity.env`:
+This repository is public and meant to be reused, so it holds nobody's identity. Rules use
+placeholders; the real values live only in `~/.claude/identity.env` on each machine:
 
 ```
+GIT_NAME=Your Name
 PERSONAL_EMAIL=you@example.com
+PERSONAL_GH=your-github-user
+WORK_ORG=Company
 WORK_EMAIL=you@company.example
+WORK_GH=your-work-github-user
 ```
 
-`install.sh` asks for them on first run and writes that file (mode 600). `sync.sh import` fills the
+Claude asks for them during setup (repo `CLAUDE.md`, fresh setup procedure), or `install.sh` asks in a
+terminal; either way the file is written with mode 600. Leave the work keys out if you have no second
+account: lines with an unfilled placeholder do not apply. `sync.sh import` fills the
 placeholders in; `sync.sh export` and `publish` turn the values back into placeholders, and refuse to
 export if any other email address is left in a rule, `global/CLAUDE.md` or `settings.json`.
 
@@ -658,7 +666,7 @@ memory.
 | Thing | Why it is excluded |
 | --- | --- |
 | Context7 API key | Secret. Supply via `CONTEXT7_API_KEY`. |
-| `~/.claude/identity.env` | Personal and work emails. Asked by `install.sh`. |
+| `~/.claude/identity.env` | Your name, emails, GitHub accounts and work org. Asked during setup. |
 | Caveman hooks and proxy env | Absolute per-machine paths. Rebuilt by `caveman setup`. |
 | Work MCP servers | Company endpoints and credentials. Added by hand at work. |
 | `~/.claude.json` in full | OAuth account data, IDs, caches, per-project history. MCP servers are re-added as commands. |
@@ -679,7 +687,7 @@ claude --version                    # 2.1.335 or newer
 claude plugin list                  # 15 enabled plugins (+ claude.ai synced ones)
 claude mcp list                     # context7, playwright, sequential-thinking, claude-design, rea, caveman (+ markitdown)
 ls ~/.claude/rules                  # 14 rule files
-grep -c '{{' ~/.claude/rules/git-identity.md   # 0 once identity.env is filled
+grep -c '{{' ~/.claude/rules/git-identity.md   # 0 once identity.env is filled (work keys optional)
 ls -l ~/.claude/skills              # local folders + symlinks into ~/.agents/skills (macOS/Linux)
 caveman status                      # proxy layer running
 ./sync.sh status                    # every item: same

@@ -40,13 +40,25 @@ mkdir -p "$CLAUDE_DIR/rules" "$CLAUDE_DIR/skills"
 # -------------------------------------------------------------------- identity
 
 IDENTITY_FILE="$CLAUDE_DIR/identity.env"
-if [ ! -f "$IDENTITY_FILE" ] && [ -t 0 ]; then
-  info "rules/git-identity.md needs your commit emails (kept only in $IDENTITY_FILE, never in the repo)"
-  read -r -p "  personal email (blank to skip): " personal_email
-  read -r -p "  work email (blank to skip): " work_email
-  { [ -z "$personal_email" ] || echo "PERSONAL_EMAIL=$personal_email"
-    [ -z "$work_email" ] || echo "WORK_EMAIL=$work_email"; } > "$IDENTITY_FILE"
-  chmod 600 "$IDENTITY_FILE"
+IDENTITY_PROMPTS=(
+  "GIT_NAME|commit author name"
+  "PERSONAL_EMAIL|personal commit email"
+  "PERSONAL_GH|personal GitHub username"
+  "WORK_ORG|employer or client name (blank if none)"
+  "WORK_EMAIL|work commit email (blank if none)"
+  "WORK_GH|work GitHub username (blank if none)"
+)
+if [ ! -f "$IDENTITY_FILE" ]; then
+  if [ -t 0 ]; then
+    info "your identity fills the {{...}} placeholders in the rules; it stays in $IDENTITY_FILE, never in the repo"
+    for entry in "${IDENTITY_PROMPTS[@]}"; do
+      read -r -p "  ${entry#*|}: " value
+      [ -z "$value" ] || echo "${entry%%|*}=$value" >> "$IDENTITY_FILE"
+    done
+    [ -f "$IDENTITY_FILE" ] && chmod 600 "$IDENTITY_FILE"
+  else
+    warn "no $IDENTITY_FILE and no terminal to ask — write it (keys: GIT_NAME PERSONAL_EMAIL PERSONAL_GH WORK_ORG WORK_EMAIL WORK_GH), then: ./sync.sh import"
+  fi
 fi
 
 bash "$REPO_DIR/sync.sh" import

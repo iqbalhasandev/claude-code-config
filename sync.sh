@@ -8,7 +8,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 MACHINE_ONLY_ENV='["CLAUDE_CODE_GIT_BASH_PATH","MCP_TIMEOUT","ANTHROPIC_BASE_URL","_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL","ANTHROPIC_CUSTOM_MODEL_OPTION","ANTHROPIC_CUSTOM_MODEL_OPTION_NAME","ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION","ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES"]'
 MACHINE_ONLY_KEYS='["hooks"]'
 IDENTITY_FILE="$CLAUDE_DIR/identity.env"
-IDENTITY_KEYS="PERSONAL_EMAIL WORK_EMAIL"
+IDENTITY_KEYS="WORK_EMAIL PERSONAL_EMAIL WORK_GH PERSONAL_GH GIT_NAME WORK_ORG"
 EMAIL_PATTERN='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 SECRET_ENV_PATTERN='KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL'
 PRUNE=0
@@ -38,7 +38,8 @@ Usage: ./sync.sh <command>
 Shared on every platform: settings.json, statusline-command.sh, global/CLAUDE.md, rules/*.md,
 skills/<name>/ and agent-skills.txt (symlinked skills from ~/.agents/skills).
 Machine-only: hooks, the caveman proxy env keys and the keys in MACHINE_ONLY_ENV.
-Emails from ~/.claude/identity.env become {{PERSONAL_EMAIL}}-style placeholders in the repo.
+Name, emails, GitHub accounts and work org from ~/.claude/identity.env become {{KEY}} placeholders
+in the repo, so the public repo holds no one's identity.
 EOF
 }
 
@@ -161,7 +162,7 @@ agent_skills_state() {
 check_no_emails() {
   local hits
   hits="$(grep -rEl "$EMAIL_PATTERN" "$@" 2>/dev/null || true)"
-  [ -z "$hits" ] || fail "email address found in: $hits — this repo is public. Add it to $IDENTITY_FILE (PERSONAL_EMAIL=... or WORK_EMAIL=...) and export again."
+  [ -z "$hits" ] || fail "email address found in: $hits — this repo is public. Add it to $IDENTITY_FILE (see README, Identity placeholders) and export again."
 }
 
 list_names() {
